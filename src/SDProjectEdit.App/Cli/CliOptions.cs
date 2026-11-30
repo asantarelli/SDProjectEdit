@@ -1,6 +1,4 @@
-using SDProjectEdit.Core.Io;
 using SDProjectEdit.Core.Model;
-using SDProjectEdit.Core.Planning;
 
 namespace SDProjectEdit.App.Cli;
 
@@ -11,26 +9,13 @@ internal sealed class CliOptions
     public bool DryRun { get; private set; }
     public bool IncludeOrphans { get; private set; }
     public bool Recursive { get; private set; }
-    public bool KeepEmptyGroups { get; private set; }
     public bool NoBackup { get; private set; }
-    public string CommonPropsFileName { get; private set; } = CommonPropsFile.DefaultFileName;
-    public ImportPlacement ImportPlacement { get; private set; } = ImportPlacement.AfterFirstPropertyGroup;
 
-    /// <summary>Decisiones explícitas del usuario, en orden.</summary>
-    public List<(PropertyKey Key, string? Value, DecisionKind Kind)> Overrides { get; } = [];
-
-    /// <summary>Asignaciones sueltas del comando 'set'.</summary>
+    /// <summary>Los Ambito:Propiedad=Valor que se van a escribir en todos los .cwproj.</summary>
     public List<(PropertyKey Key, string Value)> Assignments { get; } = [];
 
-    public List<PropertyKey> Removals { get; } = [];
-
-    public MigrationOptions ToMigrationOptions() => new()
-    {
-        ImportPlacement = ImportPlacement,
-        RemoveEmptyPropertyGroups = !KeepEmptyGroups,
-        CreateBackup = !NoBackup,
-        CommonPropsFileName = CommonPropsFileName,
-    };
+    /// <summary>Proyectos que quedan afuera de una edición en masa, por nombre.</summary>
+    public HashSet<string> Exclude { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public static CliOptions Parse(string[] args, out string? error)
     {
@@ -46,50 +31,27 @@ internal sealed class CliOptions
                 case "--dry-run": options.DryRun = true; continue;
                 case "--all": options.IncludeOrphans = true; continue;
                 case "--recursive": options.Recursive = true; continue;
-                case "--keep-empty-groups": options.KeepEmptyGroups = true; continue;
                 case "--no-backup": options.NoBackup = true; continue;
                 case "--gui": continue;
 
-                case "--props":
-                    if (!TryNext(args, ref i, out var propsName)) { error = "--props necesita un nombre de archivo."; return options; }
-                    options.CommonPropsFileName = propsName;
-                    continue;
-
-                case "--import-at":
-                    if (!TryNext(args, ref i, out var where)) { error = "--import-at necesita 'project' o 'group'."; return options; }
-                    options.ImportPlacement = where.ToLowerInvariant() switch
+                case "--excepto" or "--except":
+                    if (!TryNext(args, ref i, out var excluidos))
                     {
-                        "project" => ImportPlacement.AfterProjectElement,
-                        "group" => ImportPlacement.AfterFirstPropertyGroup,
-                        _ => options.ImportPlacement,
-                    };
-                    if (where.ToLowerInvariant() is not ("project" or "group")) { error = $"--import-at no acepta '{where}'."; return options; }
-                    continue;
-
-                case "--unify" or "--unify-keep-overrides" or "--leave" or "--remove":
-                {
-                    if (!TryNext(args, ref i, out var spec)) { error = $"{arg} necesita Ambito:Propiedad."; return options; }
-                    if (!TryParseSpec(spec, out var key, out var value, out var specError)) { error = specError; return options; }
-
-                    switch (arg.ToLowerInvariant())
-                    {
-                        case "--unify": options.Overrides.Add((key, value, DecisionKind.Unify)); break;
-                        case "--unify-keep-overrides": options.Overrides.Add((key, value, DecisionKind.UnifyKeepOverrides)); break;
-                        case "--leave": options.Overrides.Add((key, null, DecisionKind.Leave)); break;
-                        case "--remove": options.Removals.Add(key); break;
+                        error = "--excepto necesita uno o más nombres de proyecto separados por coma.";
+                        return options;
                     }
+                    foreach (var nombre in excluidos.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        options.Exclude.Add(nombre);
                     continue;
-                }
             }
 
             if (arg.StartsWith('-')) { error = $"opción desconocida '{arg}'."; return options; }
 
-            // Posicional: el primero es el path; el resto son asignaciones del comando 'set'.
+            // Posicional: el primero es el path; el resto son asignaciones Ambito:Propiedad=Valor.
             if (options.Path is null) { options.Path = arg; continue; }
 
-            if (!TryParseSpec(arg, out var setKey, out var setValue, out var setError)) { error = setError; return options; }
-            if (setValue is null) { error = $"'{arg}' necesita un valor: Ambito:Propiedad=Valor."; return options; }
-            options.Assignments.Add((setKey, setValue));
+            if (!TryParseAssignment(arg, out var key, out var value, out var problema)) { error = problema; return options; }
+            options.Assignments.Add((key, value));
         }
 
         return options;
@@ -102,33 +64,39 @@ internal sealed class CliOptions
         return true;
     }
 
-    /// <summary>Interpreta 'Ambito:Propiedad' o 'Ambito:Propiedad=Valor'.</summary>
-    private static bool TryParseSpec(string spec, out PropertyKey key, out string? value, out string? error)
+    /// <summary>Interpreta 'Ambito:Propiedad=Valor', donde Ambito es 'general' o una Configuration.</summary>
+    private static bool TryParseAssignment(string spec, out PropertyKey key, out string value, out string? error)
     {
         key = default;
-        value = null;
+        value = "";
         error = null;
 
-        var equals = spec.IndexOf('=');
-        var left = equals >= 0 ? spec[..equals] : spec;
-        if (equals >= 0) value = spec[(equals + 1)..];
-
-        var colon = left.IndexOf(':');
-        if (colon <= 0 || colon == left.Length - 1)
+        var igual = spec.IndexOf('=');
+        if (igual < 0)
         {
-            error = $"'{spec}' no tiene la forma Ambito:Propiedad[=Valor] (por ejemplo Release:GenerateMap=True).";
+            error = $"'{spec}' necesita un valor: Ambito:Propiedad=Valor (por ejemplo Release:GenerateMap=True).";
             return false;
         }
 
-        var scopeText = left[..colon].Trim();
-        var name = left[(colon + 1)..].Trim();
-        if (name.Length == 0) { error = $"'{spec}': falta el nombre de la propiedad."; return false; }
+        var izquierda = spec[..igual];
+        value = spec[(igual + 1)..];
 
-        var scope = scopeText.Equals("general", StringComparison.OrdinalIgnoreCase) || scopeText == "*"
+        var dosPuntos = izquierda.IndexOf(':');
+        if (dosPuntos <= 0 || dosPuntos == izquierda.Length - 1)
+        {
+            error = $"'{spec}' no tiene la forma Ambito:Propiedad=Valor (por ejemplo Release:GenerateMap=True).";
+            return false;
+        }
+
+        var ambito = izquierda[..dosPuntos].Trim();
+        var nombre = izquierda[(dosPuntos + 1)..].Trim();
+        if (nombre.Length == 0) { error = $"'{spec}': falta el nombre de la propiedad."; return false; }
+
+        var scope = ambito.Equals("general", StringComparison.OrdinalIgnoreCase) || ambito == "*"
             ? PropertyScope.General
-            : PropertyScope.For(scopeText);
+            : PropertyScope.For(ambito);
 
-        key = new PropertyKey(scope, name);
+        key = new PropertyKey(scope, nombre);
         return true;
     }
 }

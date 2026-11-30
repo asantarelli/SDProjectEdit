@@ -31,8 +31,6 @@ public sealed class SolutionSet
     public IReadOnlyList<SolutionWarning> Warnings { get; }
     public IReadOnlyList<string> LoadErrors { get; }
 
-    public string CommonPropsPath => Path.Combine(RootDirectory, "Common.props");
-
     private static readonly Regex SlnProjectLine = new(
         @"^Project\(""\{[^}]+\}""\)\s*=\s*""(?<name>[^""]*)""\s*,\s*""(?<path>[^""]*)""",
         RegexOptions.Compiled | RegexOptions.Multiline);
@@ -110,6 +108,20 @@ public sealed class SolutionSet
             foreach (var group in project.UnrecognizedGroups)
                 warnings.Add(new SolutionWarning(
                     $"{project.FileName}: PropertyGroup con Condition no reconocida ({group.RawCondition?.Trim()}) — se ignora por completo."));
+
+        // Un Import a Common.props es resto de una centralización hecha con la versión anterior de
+        // esta herramienta. El IDE de Clarion lo borra la primera vez que se guarda el diálogo de
+        // propiedades de ese proyecto, y ahí el proyecto pierde esos valores sin que nada avise.
+        var conImport = projects
+            .Where(p => p.FindCommonPropsImport("Common.props") is not null)
+            .Select(p => p.Name)
+            .ToList();
+        if (conImport.Count > 0)
+            warnings.Add(new SolutionWarning(
+                $"{conImport.Count} proyecto(s) importan Common.props: {string.Join(", ", conImport)}. " +
+                "Eso es del enfoque anterior y es frágil: el IDE de Clarion borra ese Import al guardar " +
+                "el diálogo de propiedades, y el proyecto queda sin esos valores. Conviene escribirlos " +
+                "en cada .cwproj con 'set' y después borrar el Common.props."));
 
         return new SolutionSet(root, slnPath, projects, warnings, errors);
     }

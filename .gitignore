@@ -46,3 +46,6 @@ $RECYCLE.BIN/
 
 ## Propio de SDProjectEdit: backups que la herramienta deja en el solution editado
 .sdprojectedit/
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/

@@ -12,6 +12,7 @@ public sealed class LineEditor
     private readonly List<string> _lines;
     private readonly HashSet<int> _deleted = [];
     private readonly Dictionary<int, List<string>> _insertBefore = [];
+    private readonly Dictionary<int, string> _replaced = [];
 
     public LineEditor(string text, TextFileFormat format)
     {
@@ -23,7 +24,7 @@ public sealed class LineEditor
 
     public int LineCount => _lines.Count;
 
-    public bool HasChanges => _deleted.Count > 0 || _insertBefore.Count > 0;
+    public bool HasChanges => _deleted.Count > 0 || _insertBefore.Count > 0 || _replaced.Count > 0;
 
     /// <summary>Línea en índice 0. Los números de línea de <c>IXmlLineInfo</c> son 1-based.</summary>
     public string this[int index] => _lines[index];
@@ -57,6 +58,24 @@ public sealed class LineEditor
         for (var i = firstIndex; i <= lastIndex; i++) DeleteLine(i);
     }
 
+    /// <summary>
+    /// Sustituye una línea entera. Se usa para cambiarle el valor a una propiedad conservando
+    /// su indentación original, sin tocar nada más del archivo.
+    /// </summary>
+    public void ReplaceLine(int index, string newLine)
+    {
+        if (index < 0 || index >= _lines.Count)
+            throw new ArgumentOutOfRangeException(nameof(index), $"Línea {index} fuera de rango (0..{_lines.Count - 1}).");
+        _replaced[index] = newLine;
+    }
+
+    /// <summary>La indentación con la que arranca una línea, para reproducirla al reemplazar o insertar.</summary>
+    public string IndentOf(int index)
+    {
+        var line = _lines[index];
+        return line[..(line.Length - line.TrimStart(' ', '\t').Length)];
+    }
+
     public void InsertBefore(int index, params string[] newLines)
     {
         if (index < 0 || index > _lines.Count)
@@ -84,7 +103,8 @@ public sealed class LineEditor
         for (var i = 0; i < _lines.Count; i++)
         {
             if (_insertBefore.TryGetValue(i, out var pre)) emitted.AddRange(pre);
-            if (!_deleted.Contains(i)) emitted.Add(_lines[i]);
+            if (_deleted.Contains(i)) continue;
+            emitted.Add(_replaced.TryGetValue(i, out var nueva) ? nueva : _lines[i]);
         }
         if (_insertBefore.TryGetValue(_lines.Count, out var tail)) emitted.AddRange(tail);
 

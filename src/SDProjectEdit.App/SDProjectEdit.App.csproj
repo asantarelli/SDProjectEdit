@@ -12,6 +12,7 @@
     <RootNamespace>SDProjectEdit.App</RootNamespace>
     <AssemblyName>SDProjectEdit</AssemblyName>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>sdprojectedit.ico</ApplicationIcon>
     <Product>SDProjectEdit</Product>
     <AssemblyTitle>Editor de proyectos multi-DLL de Clarion</AssemblyTitle>
     <Version>1.0.0</Version>
@@ -19,6 +20,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\SDProjectEdit.Core\SDProjectEdit.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Además del icono del ejecutable, embebido para poder asignárselo a la ventana.
+         ExtractAssociatedIcon no es fiable con publish de un solo archivo. -->
+    <EmbeddedResource Include="sdprojectedit.ico" LogicalName="SDProjectEdit.Icon.ico" />
   </ItemGroup>
 
 </Project>

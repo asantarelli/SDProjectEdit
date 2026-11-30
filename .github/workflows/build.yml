@@ -49,7 +49,7 @@ jobs:
 
       # Los tests unitarios corren sobre Core. Esto ejercita el .exe que realmente se distribuye,
       # de punta a punta, sobre un solution sintético.
-      - name: Humo — migración completa con el ejecutable publicado
+      - name: Humo — edición en masa con el ejecutable publicado
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -87,35 +87,46 @@ jobs:
           Assert-Exit $LASTEXITCODE 0 '--help'
           if ($ayuda -notmatch 'Editor de proyectos multi-DLL') { throw 'la ayuda no salió como se esperaba' }
 
+          $props = (& $exe propiedades) -join "`n"
+          Assert-Exit $LASTEXITCODE 0 'propiedades'
+          foreach ($etiqueta in 'Debug Info:', 'Generate MAP', 'Index out of range', 'Runtime Checks:') {
+            if ($props -notmatch [regex]::Escape($etiqueta)) { throw "falta la etiqueta del IDE '$etiqueta'" }
+          }
+
           & $exe comando-inexistente $sln *> $null
           Assert-Exit $LASTEXITCODE 3 'comando desconocido'
 
-          & $exe verificar $sln *> $null
-          Assert-Exit $LASTEXITCODE 2 'verificar sin Common.props'
+          & $exe aplicar $sln --yes *> $null
+          Assert-Exit $LASTEXITCODE 3 'aplicar (retirado)'
 
-          # --- ciclo completo
-          & $exe analizar $sln *> $null;      Assert-Exit $LASTEXITCODE 0 'analizar'
-          & $exe plan $sln *> $null;          Assert-Exit $LASTEXITCODE 0 'plan'
-          if (Test-Path "$sln\Common.props") { throw 'plan no debería escribir nada' }
-          if ((Get-Content "$sln\Uno.cwproj" -Raw) -ne $antes) { throw 'plan modificó un .cwproj' }
+          # --- relevamiento y simulación: no escriben nada
+          & $exe analizar $sln *> $null; Assert-Exit $LASTEXITCODE 0 'analizar'
+          & $exe set $sln Release:GenerateMap=True --dry-run *> $null
+          Assert-Exit $LASTEXITCODE 0 'set --dry-run'
+          if ((Get-Content "$sln\Uno.cwproj" -Raw) -ne $antes) { throw '--dry-run modificó un .cwproj' }
 
-          & $exe aplicar $sln --yes *> $null; Assert-Exit $LASTEXITCODE 0 'aplicar'
-          if (-not (Test-Path "$sln\Common.props")) { throw 'no se creó Common.props' }
+          # --- edición en masa
+          & $exe set $sln Release:GenerateMap=True Release:vid=min --yes *> $null
+          Assert-Exit $LASTEXITCODE 0 'set'
+          & $exe set $sln Release:GenerateMap=True Release:vid=min --yes *> $null
+          Assert-Exit $LASTEXITCODE 0 'set de nuevo (idempotencia)'
 
-          & $exe verificar $sln *> $null;     Assert-Exit $LASTEXITCODE 0 'verificar'
-          & $exe aplicar $sln --yes *> $null; Assert-Exit $LASTEXITCODE 0 'aplicar de nuevo (idempotencia)'
+          # --- una propiedad por-proyecto tiene que bloquear
+          & $exe set $sln general:DefineConstants=ROTO --yes *> $null
+          Assert-Exit $LASTEXITCODE 1 'set de una propiedad por-proyecto'
 
           # --- garantías sobre el resultado
           foreach ($name in 'Uno', 'Dos') {
             $texto = Get-Content "$sln\$name.cwproj" -Raw
-            $imports = ([regex]::Matches($texto, 'Common\.props')).Count
-            if ($imports -ne 1) { throw "$name.cwproj tiene $imports imports de Common.props, debería tener 1" }
+            if ($texto -match 'Common\.props') { throw "$name.cwproj quedó con un Import de Common.props" }
             if ($texto -notmatch '_ABCDllMode_=&gt;1') { throw "$name.cwproj: se reescribió el escapado de DefineConstants" }
+            if ($texto -notmatch '<GenerateMap>True</GenerateMap>') { throw "$name.cwproj: no se escribió GenerateMap" }
+            if ($texto -notmatch '<vid>min</vid>') { throw "$name.cwproj: no se escribió vid" }
             $null = [xml]$texto
           }
-          $null = [xml](Get-Content "$sln\Common.props" -Raw)
+          if (Test-Path "$sln\Common.props") { throw 'no debería existir Common.props' }
 
-          Write-Host 'Humo OK: migración completa verificada sobre el ejecutable publicado.'
+          Write-Host 'Humo OK: edición en masa verificada sobre el ejecutable publicado.'
           exit 0
 
       - uses: actions/upload-artifact@v7

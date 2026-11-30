@@ -2,8 +2,8 @@
 
 <p align="center">
   <strong>Editor de proyectos multi-DLL de Clarion</strong><br>
-  Centraliza la configuración de build de todos los <code>.cwproj</code> de un solution
-  en un único <code>Common.props</code>, sin romper nada por el camino.
+  Mirá y editá la configuración de build de los <code>.cwproj</code> de todo un solution
+  desde un solo lugar, con la misma nomenclatura que el IDE.
 </p>
 
 <p align="center">
@@ -19,31 +19,27 @@
 - [El problema](#el-problema)
 - [Instalación](#instalación)
 - [Arranque rápido](#arranque-rápido)
-- [Cómo funciona la herencia](#cómo-funciona-la-herencia)
-- [Clasificación de propiedades](#clasificación-de-propiedades)
+- [Por qué no usa Common.props](#por-qué-no-usa-commonprops)
+- [La nomenclatura es la del IDE](#la-nomenclatura-es-la-del-ide)
+- [Qué se puede editar y qué no](#qué-se-puede-editar-y-qué-no)
 - [Comandos](#comandos)
 - [Seguridad de la edición](#seguridad-de-la-edición)
-- [Selección de proyectos](#selección-de-proyectos)
 - [Compilar desde el código](#compilar-desde-el-código)
 
 ## El problema
 
-Cada `.cwproj` de un multi-DLL repite a mano las mismas propiedades de Debug/Release:
-`DebugSymbols`, `DebugType`, `vid`, `check_stack`, `check_index`, `warnings`, `OutputPath`,
-`GenerateMap`, `line_numbers`, `stack_size`. Cambiar un setting para todo el solution obliga a
-editar N archivos.
+Un multi-DLL de Clarion son 15, 20 o 30 `.cwproj`, cada uno con su propia copia de las mismas
+opciones de compilación. Cambiar un setting para todo el solution significa abrir el diálogo de
+propiedades 30 veces. Y con el tiempo aparece **drift**: proyectos que quedaron con valores
+distintos sin que nadie lo decidiera, y que nadie nota hasta que algo falla raro en producción.
 
-Peor: con el tiempo aparece **drift**. Proyectos que quedaron con valores distintos sin que nadie
-lo decidiera. En un solution real de 15 proyectos, esta herramienta encontró un proyecto compilando
-Release con info de debug y cinco propiedades presentes en solo 3 de los 15 — ninguna de las dos
-cosas era intencional.
-
-Por eso el orden es: primero **detectar** el drift y hacértelo decidir, después centralizar.
+Esta herramienta hace dos cosas: **te muestra qué proyecto se salió de la línea**, y **escribe un
+valor en todos de una sola vez**.
 
 ## Instalación
 
 Bajá `SDProjectEdit.exe` de [la última release](https://github.com/asantarelli/SDProjectEdit/releases/latest).
-Es un solo archivo autocontenido — **no necesita .NET instalado**. Ponelo donde quieras.
+Es un solo archivo autocontenido — **no necesita .NET instalado**.
 
 ## Arranque rápido
 
@@ -51,88 +47,109 @@ Es un solo archivo autocontenido — **no necesita .NET instalado**. Ponelo dond
 SDProjectEdit.exe X:\MiSolution
 ```
 
-Abre la ventana con ese solution ya analizado. Sin argumentos, abre la ventana y elegís la carpeta.
+Abre la ventana con el solution ya analizado. Sin argumentos, elegís la carpeta desde la ventana.
 
-Si preferís la línea de comandos, el flujo completo es este:
+En la grilla ponés el valor que querés en la columna **«Poner en todos»**, destildás los proyectos
+que quieras dejar como están, y Aplicar. El panel inferior te dice para qué sirve cada opción en
+Clarion y qué conviene elegir.
+
+Desde la consola:
 
 ```bash
-# 1. Ver qué hay y qué diverge. No escribe nada.
+# Ver qué hay y qué difiere entre proyectos. No escribe nada.
 SDProjectEdit.exe analizar X:\MiSolution
 
-# 2. Ver exactamente qué se va a tocar, con los cambios de comportamiento. Tampoco escribe nada.
-SDProjectEdit.exe plan X:\MiSolution --unify-keep-overrides Release:vid=off
+# Escribir un valor en todos los .cwproj.
+SDProjectEdit.exe set X:\MiSolution Release:GenerateMap=True --dry-run
+SDProjectEdit.exe set X:\MiSolution Release:GenerateMap=True --yes
 
-# 3. Aplicar. Hace backup y verifica al terminar.
-SDProjectEdit.exe aplicar X:\MiSolution --unify-keep-overrides Release:vid=off --yes
-
-# 4. Ya migrado: cambiar un valor para todo el solution.
-SDProjectEdit.exe set X:\MiSolution Release:GenerateMap=True
+# Dejando un proyecto afuera.
+SDProjectEdit.exe set X:\MiSolution Release:vid=off --excepto SDGI0 --yes
 ```
 
 > [!IMPORTANT]
-> Después de aplicar, corré un **Rebuild Solution** completo en el IDE (no Compile incremental)
-> para confirmar que MSBuild resuelve bien el `Import`.
+> Después de editar, corré un **Rebuild Solution** completo (no Compile incremental).
 
-## Cómo funciona la herencia
+## Por qué no usa Common.props
 
-`Common.props` son los **defaults**. Lo que quede declarado en un `.cwproj` **los pisa**, y sirve
-para dejar un override intencional y visible en un proyecto puntual.
+La idea obvia para centralizar configuración en MSBuild es un `Common.props` compartido que cada
+`.cwproj` importa. **Con Clarion no funciona, y vale la pena saber por qué antes de intentarlo.**
 
-Eso funciona porque el `Import` se inserta **después del PropertyGroup general** y **antes de los
-PropertyGroup condicionales**. La segunda parte es obvia; la primera no, y es la razón de no
-ponerlo justo después de `<Project>`, que sería lo natural.
+El IDE de Clarion reescribe el `.cwproj` entero cada vez que guardás el diálogo de propiedades de
+un proyecto. Al reescribirlo **descarta el `Import`**, porque no lo conoce. Desde ese momento ese
+proyecto deja de recibir la configuración común — y nada lo avisa. Peor: como el diálogo tampoco
+evalúa el `Import`, te muestra sus propios defaults en vez de los valores heredados, y los escribe
+al archivo como si fueran tuyos.
 
-El PropertyGroup general es el que trae:
+O sea que basta con editar un proyecto para cualquier cosa —agregar un símbolo de compilación
+condicional, cambiar el icono— para que ese proyecto se desincronice del resto en silencio.
 
-```xml
-<Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+La versión 1.0 de esta herramienta usaba ese enfoque. Se descartó después de verlo pasar en un
+solution real de 15 proyectos.
+
+**Por eso los valores se escriben literalmente en cada `.cwproj`.** Es lo único que el IDE entiende
+y respeta: cuando reescribe el archivo, conserva lo que encuentra. Se pierde la herencia en tiempo
+de build, y a cambio nada pelea con el IDE.
+
+Si tenés un solution migrado con la versión vieja, `analizar` te lo avisa.
+
+## La nomenclatura es la del IDE
+
+El `.cwproj` guarda `vid`, `check_index`, `line_numbers`. El diálogo del IDE muestra *Debug Info*,
+*Index out of range*, *Add Line Number information to map*. Relacionar una cosa con la otra de
+memoria es una pérdida de tiempo, así que la herramienta usa **las etiquetas del IDE**, agrupadas
+por su pestaña y su recuadro:
+
+```
+=== Release ===
+  [Compiling › Output › Debug Info:]
+    Debug Info:          vid           Divergente   15/15   2 valores distintos
+  [Compiling › Runtime Checks: › Index out of range]
+    Index out of range   check_index   Uniforme     15/15   False
 ```
 
-Si el `Import` va antes de esa línea, MSBuild evalúa `Common.props` con `$(Configuration)` vacío,
-**ninguna** de las dos condiciones da true, y el proyecto compila con los defaults del compilador.
-Sin error, sin warning. Verificado con `dotnet msbuild -getProperty`:
+La tabla completa de equivalencias:
 
-| Ubicación del `Import` | `msbuild x.cwproj -p:Configuration=Debug` | `msbuild x.cwproj` |
-|---|---|---|
-| Después de `<Project>` | `vid=full`, `check_stack=True` | **`vid=`, `check_stack=`** ← se pierde todo |
-| Después del PropertyGroup general | `vid=full`, `check_stack=True` | `vid=full`, `check_stack=True` |
+```bash
+SDProjectEdit.exe propiedades
+```
 
-El IDE de Clarion siempre pasa `Configuration`, así que ahí las dos ubicaciones andan; la diferencia
-aparece invocando MSBuild a mano o desde un script de build. Si aun así querés la otra ubicación:
-`--import-at project`.
+Incluye, para cada opción, qué hace en Clarion y qué conviene elegir. Por ejemplo, sobre
+`Generate MAP`:
 
-## Clasificación de propiedades
+> Conviene tenerlo en True también en Release. El `.map` es un archivo aparte: no se distribuye con
+> el ejecutable ni le agrega peso, y no cuesta nada en tiempo de ejecución. Sin él, un GPF reportado
+> por un cliente es una dirección de memoria sin nombre.
 
-| Estado | Significado | Decisión por defecto |
-|---|---|---|
-| **Uniforme** | Presente en el 100% de los proyectos con el mismo valor | Se centraliza |
-| **Divergente** | Presente en todos, con valores distintos | Se deja como está |
-| **Parcial** | Falta en uno o más proyectos | Se deja como está |
-| **Parcial + divergente** | Las dos cosas a la vez | Se deja como está |
-| **Por-proyecto** | Lista fija, nunca se centraliza | Intocable |
+La herramienta también conoce las dependencias entre opciones: `line_numbers` sin `GenerateMap` no
+hace nada, y te lo dice — igual que el IDE, que deshabilita el casillero.
 
-**Nada divergente se unifica solo.** Para cada divergencia tenés tres salidas:
+## Qué se puede editar y qué no
 
-| Opción | Qué hace |
+Al relevar, cada propiedad queda clasificada:
+
+| Estado | Significado |
 |---|---|
-| `--unify Ambito:Prop=Valor` | Mismo valor para todos. **Cambia comportamiento** en los que difieren — el plan te lista cuáles y de qué valor a cuál |
-| `--unify-keep-overrides Ambito:Prop=Valor` | El valor va a `Common.props`; los proyectos con otro valor lo conservan en su `.cwproj`. Cero cambio de comportamiento |
-| `--leave Ambito:Prop` | Queda por-proyecto, como estaba |
+| **Uniforme** | Igual en todos los proyectos |
+| **Divergente** | Presente en todos, con valores distintos |
+| **Parcial** | Falta en uno o más proyectos |
+| **Parcial + divergente** | Las dos cosas |
+| **Por-proyecto** | Lista fija, nunca se edita en masa |
 
-> [!WARNING]
-> Ojo con **Parcial**. Si una propiedad falta en 12 de 15 proyectos, centralizarla **se la agrega**
-> a esos 12. MSBuild no sabe expresar "sin definir", así que ahí `--unify` siempre implica un cambio
-> de comportamiento real. El plan lo marca como `(no definida — default del compilador) -> Valor`.
+Editar en masa una propiedad **Parcial** se la agrega a los proyectos que no la tenían. El preview
+lo marca como `(no estaba) -> Valor` antes de escribir nada.
 
-### Nunca se centralizan
+### Nunca se editan en masa
 
 `ProjectGuid` · `ProjectName` · `ProjectTypeGuids` · `AssemblyName` · `OutputName` ·
 `RootNamespace` · `ApplicationIcon` · `DefineConstants` · `Model` · `OutputType` · `CWOutputType` ·
 `TargetName` · `Configuration` · `Platform` · `RedirectionFile` · `SolutionDir` · `ProjectView` ·
 `AppGenAppFile` · `DictionaryFile`
 
-`DefineConstants` es la crítica: define qué librerías van DLL vs LIB en cada proyecto. Tampoco se
-toca ningún `ItemGroup` (`Compile`, `Library`, `FileDriver`, `ProjectReference`, `None`).
+`DefineConstants` es la crítica: define, para cada librería, si este proyecto la usa como DLL o la
+linkea adentro. Es distinta en cada proyecto por definición y tocarla en masa rompe el link del
+solution entero. Tampoco se toca ningún `ItemGroup` (`Compile`, `Library`, `FileDriver`,
+`ProjectReference`, `None`).
 
 ## Comandos
 
@@ -141,44 +158,26 @@ SDProjectEdit                                   Abre la ventana.
 SDProjectEdit gui [<path>]                      Abre la ventana con ese solution cargado.
 SDProjectEdit <comando> <path> [opciones]
 
-<path> puede ser la carpeta del solution, un .sln o un .cwproj suelto.
-
 Comandos
-  analizar    Relevamiento y detección de divergencias (pasos 1 y 2). No escribe nada.
-  plan        Muestra el Common.props propuesto, los archivos a tocar y los cambios
-              de comportamiento reales (paso 4). No escribe nada.
-  aplicar     Crea Common.props, inserta el Import y limpia los .cwproj (pasos 3 y 5),
-              y después verifica (paso 6).
-  verificar   Sólo los chequeos del paso 6 sobre un solution ya migrado.
-  set         Cambia valores dentro de un Common.props ya existente y verifica.
+  analizar    Relevamiento de todos los .cwproj, agrupado igual que el diálogo de
+              propiedades del IDE, y detección de divergencias. No escribe nada.
+  set         Escribe uno o más valores en TODOS los .cwproj del solution.
+  propiedades Tabla de equivalencias con el diálogo del IDE. No lleva <path>.
 
-Opciones de decisión (Ambito es 'general' o el nombre de la Configuration)
-  --unify Ambito:Prop[=Valor]                Centraliza y la quita de TODOS los .cwproj.
-  --unify-keep-overrides Ambito:Prop[=Valor] Centraliza; los proyectos con otro valor
-                                             lo conservan como override explícito.
-  --leave Ambito:Prop                        La deja por-proyecto (anula el default).
-  --remove Ambito:Prop                       Sólo para 'set': la borra de Common.props.
+Asignaciones de 'set' (Ambito es 'general' o el nombre de la Configuration)
+  Ambito:Propiedad=Valor    Release:GenerateMap=True, general:stack_size=32768, etc.
+                            Si la propiedad no está en un proyecto, se agrega; si el
+                            PropertyGroup de ese ámbito no existe, se crea.
 
 Otras opciones
-  --yes                     No pedir confirmación al aplicar.
-  --dry-run                 Simula (para 'set'; 'plan' ya es simulación).
+  --excepto P1,P2           Proyectos que quedan afuera, por nombre.
+  --yes                     No pedir confirmación.
+  --dry-run                 Muestra qué cambiaría sin escribir nada.
   --all                     Incluye .cwproj que están en disco pero no en el .sln.
   --recursive               Busca .cwproj también en subcarpetas.
-  --import-at project|group Dónde va el Import: después de <Project> o después del
-                            PropertyGroup general (default: group).
-  --keep-empty-groups       No eliminar los PropertyGroup que queden vacíos.
   --no-backup               No copiar los originales a .sdprojectedit\backup\.
-  --props <archivo>         Nombre del archivo común (default: Common.props).
 
-Códigos de salida: 0 ok · 1 error · 2 verificación fallida · 3 uso incorrecto
-```
-
-El comando `set` avisa si algún proyecto declara localmente la propiedad que estás cambiando —
-porque ese proyecto **no** se va a ver afectado:
-
-```
-  Release/vid                        off  ->  on
-    aviso: 1 proyecto(s) lo declaran localmente y NO se ven afectados: SDGI0
+Códigos de salida: 0 ok · 1 error · 3 uso incorrecto
 ```
 
 ## Seguridad de la edición
@@ -188,19 +187,19 @@ Esta herramienta reescribe archivos de proyecto en los que trabaja gente. Las ga
 - **Edición por líneas, no round-trip de XML.** Reserializar el `XDocument` reescribiría el escapado
   de entidades — `&gt;` dentro de `DefineConstants` volvería como `>` — generando diffs enormes en
   archivos que ni siquiera se querían tocar. Editando líneas puntuales, **todo lo demás queda byte a
-  byte idéntico**. Se preservan BOM, CRLF, ausencia de declaración XML y ausencia de salto final.
-- **Una propiedad sólo se borra si ocupa exactamente una línea y no trae `Condition` propia.** Si no,
-  se reporta como "no editable automáticamente" y no se toca.
+  byte idéntico**. Se preservan BOM, CRLF, ausencia de declaración XML y ausencia de salto final,
+  y la indentación de cada línea que se reemplaza.
+- **Una propiedad sólo se toca si ocupa exactamente una línea y no trae `Condition` propia.** Si no,
+  ese proyecto se saltea con el motivo a la vista, sin frenar al resto.
 - **Un `PropertyGroup` con `Condition` que no se entiende se ignora por completo**, y se avisa.
 - **Nada se escribe si algo falla.** Todo se construye y valida en memoria primero: cada archivo
-  resultante se reparsea como XML y se confirma que las propiedades removidas no estén y los
-  overrides sí. Si un solo archivo no pasa, **no se escribe ninguno**.
+  resultante se reparsea como XML y se confirma que cada propiedad quedó con el valor pedido. Si un
+  solo archivo no pasa, **no se escribe ninguno**.
 - **Backup automático** en `<raíz>\.sdprojectedit\backup\<timestamp>\`.
-- **Idempotente.** Re-ejecutar `aplicar` no duplica el `Import` ni pierde lo que ya estaba en
-  `Common.props`.
+- **Idempotente.** Aplicar dos veces el mismo valor no cambia nada la segunda vez.
 
-Todo esto está cubierto por la suite de tests (`dotnet test`), que arma solutions sintéticos con el
-formato físico exacto que genera Clarion.
+Todo esto está cubierto por la suite de tests, que arma solutions sintéticos con el formato físico
+exacto que genera Clarion.
 
 ## Selección de proyectos
 
@@ -222,7 +221,7 @@ No hace falta tener Clarion instalado: los tests arman solutions sintéticos en 
 src/SDProjectEdit.Core/     lógica, sin dependencias de UI
   Io/                       carga y escritura preservando formato
   Analysis/                 relevamiento y clasificación de divergencias
-  Planning/                 plan, aplicación y verificación
+  Planning/                 plan de edición en masa y su ejecución
   Reporting/                render de texto, compartido por CLI y GUI
 src/SDProjectEdit.App/      ejecutable
   Cli/                      modo línea de comandos

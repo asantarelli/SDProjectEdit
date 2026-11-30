@@ -5,7 +5,7 @@ namespace SDProjectEdit.Core.Analysis;
 
 public enum UnificationStatus
 {
-    /// <summary>Presente en todos los proyectos con el mismo valor. Se puede centralizar tal cual.</summary>
+    /// <summary>Presente en todos los proyectos con el mismo valor. No hay nada que emparejar.</summary>
     Uniform,
 
     /// <summary>Presente en todos los proyectos pero con valores distintos. Requiere decisión del usuario.</summary>
@@ -17,7 +17,7 @@ public enum UnificationStatus
     /// <summary>Falta en algunos proyectos Y difiere entre los que la tienen.</summary>
     PartialDivergent,
 
-    /// <summary>Propiedad inherentemente por-proyecto. Nunca se centraliza.</summary>
+    /// <summary>Propiedad inherentemente por-proyecto. Nunca se edita en masa.</summary>
     Blocked,
 }
 

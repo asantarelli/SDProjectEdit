@@ -16,6 +16,7 @@ internal static class CommandLine
     private static readonly HashSet<string> Commands = new(StringComparer.OrdinalIgnoreCase)
     {
         "analizar", "analyze", "plan", "aplicar", "apply", "verificar", "verify", "set",
+        "propiedades", "properties",
         "-h", "--help", "help", "/?", "ayuda", "--version",
     };
 
@@ -41,6 +42,9 @@ internal static class CommandLine
         if (command is "-h" or "--help" or "help" or "/?" or "ayuda") { PrintUsage(); return ExitOk; }
         if (command is "--version") { Console.WriteLine("SDProjectEdit 1.0.0"); return ExitOk; }
 
+        // No necesita un solution: es la tabla de equivalencias con el diálogo del IDE.
+        if (command is "propiedades" or "properties") { Console.WriteLine(TextReport.Catalog()); return ExitOk; }
+
         var options = CliOptions.Parse(args, out var error);
         if (error is not null) { Console.Error.WriteLine($"ERROR: {error}"); PrintUsage(); return ExitBadUsage; }
         if (options.Path is null) { Console.Error.WriteLine("ERROR: falta el path del solution."); return ExitBadUsage; }
@@ -48,12 +52,29 @@ internal static class CommandLine
         return command switch
         {
             "analizar" or "analyze" => Analyze(options),
-            "plan" => Plan(options),
-            "aplicar" or "apply" => Apply(options),
-            "verificar" or "verify" => Verify(options),
             "set" => Set(options),
+
+            // El flujo de Common.props + Import quedó descartado: el IDE de Clarion borra el
+            // Import cada vez que se guarda el diálogo de propiedades de un proyecto, y ese
+            // proyecto queda desincronizado del resto sin aviso.
+            "plan" or "aplicar" or "apply" or "verificar" or "verify" => Retirado(command),
+
             _ => Unknown(command),
         };
+
+        static int Retirado(string command)
+        {
+            Console.Error.WriteLine($"ERROR: '{command}' ya no existe.");
+            Console.Error.WriteLine();
+            Console.Error.WriteLine("Centralizar la configuración en un Common.props importado no funciona con Clarion:");
+            Console.Error.WriteLine("el IDE descarta el Import cada vez que guardás el diálogo de propiedades de un");
+            Console.Error.WriteLine("proyecto, y ese proyecto deja de recibir la configuración común sin avisar.");
+            Console.Error.WriteLine();
+            Console.Error.WriteLine("Ahora los valores se escriben literalmente en cada .cwproj:");
+            Console.Error.WriteLine("  SDProjectEdit analizar <path>                      ver qué difiere entre proyectos");
+            Console.Error.WriteLine("  SDProjectEdit set <path> Release:GenerateMap=True  escribirlo en todos");
+            return ExitBadUsage;
+        }
 
         static int Unknown(string command)
         {
@@ -73,31 +94,50 @@ internal static class CommandLine
         return matrix.Solution.LoadErrors.Count > 0 ? ExitError : ExitOk;
     }
 
-    private static int Plan(CliOptions options)
+    /// <summary>
+    /// Escribe uno o más valores en TODOS los .cwproj del solution. Sin Common.props: los valores
+    /// van literales en cada archivo, que es lo único que el IDE de Clarion respeta al guardar.
+    /// </summary>
+    private static int Set(CliOptions options)
     {
-        var (plan, warnings) = BuildPlan(options);
-        foreach (var warning in warnings) Console.WriteLine(warning);
-        Console.WriteLine(TextReport.Plan(plan));
-
-        var dryRun = MigrationExecutor.Apply(plan, dryRun: true);
-        Console.WriteLine(TextReport.ApplyOutcome(dryRun));
-        return plan.CanApply && dryRun.Errors.Count == 0 ? ExitOk : ExitError;
-    }
-
-    private static int Apply(CliOptions options)
-    {
-        var (plan, warnings) = BuildPlan(options);
-        foreach (var warning in warnings) Console.WriteLine(warning);
-        Console.WriteLine(TextReport.Plan(plan));
-
-        if (!plan.CanApply)
+        if (options.Assignments.Count == 0)
         {
-            Console.Error.WriteLine("No se aplica nada: hay bloqueos.");
+            Console.Error.WriteLine("ERROR: 'set' necesita al menos un Ambito:Propiedad=Valor.");
+            Console.Error.WriteLine("Por ejemplo: SDProjectEdit set X:\\MiSolution Release:GenerateMap=True");
+            return ExitBadUsage;
+        }
+
+        var solution = SolutionSet.Load(options.Path!, !options.IncludeOrphans, options.Recursive);
+        if (solution.Projects.Count == 0)
+        {
+            Console.Error.WriteLine($"ERROR: no se encontró ningún .cwproj en '{solution.RootDirectory}'.");
             return ExitError;
         }
 
-        if (plan.ChangedEdits.Count() == 0 && File.Exists(plan.CommonProps.Path))
-            Console.WriteLine("Nada que cambiar en los .cwproj.");
+        foreach (var warning in solution.Warnings) Console.WriteLine($"aviso: {warning.Message}");
+
+        var plan = BulkEditPlan.Create(
+            solution,
+            [.. options.Assignments.Select(a => new Assignment(a.Key, a.Value))],
+            new BulkEditOptions { CreateBackup = !options.NoBackup, Exclude = options.Exclude });
+
+        Console.WriteLine(TextReport.BulkEdit(plan));
+        if (!plan.CanApply) return ExitError;
+        if (!plan.Effective.Any()) return ExitOk;
+
+        var simulacion = BulkEditExecutor.Apply(plan, dryRun: true);
+        if (simulacion.Errors.Count > 0)
+        {
+            Console.Error.WriteLine("No se escribió ningún archivo:");
+            foreach (var e in simulacion.Errors) Console.Error.WriteLine($"  {e}");
+            return ExitError;
+        }
+
+        if (options.DryRun)
+        {
+            Console.WriteLine($"Simulación: se habrían escrito {simulacion.Changes.Count} archivo(s).");
+            return ExitOk;
+        }
 
         if (!options.AssumeYes)
         {
@@ -106,102 +146,28 @@ internal static class CommandLine
                 Console.Error.WriteLine("Se requiere confirmación. Volvé a correrlo con --yes.");
                 return ExitError;
             }
-            Console.Write($"\n¿Aplicar los cambios a {plan.ChangedEdits.Count()} .cwproj + {plan.CommonProps.FileName}? [s/N] ");
-            var answer = Console.ReadLine();
-            if (answer is null || !answer.Trim().StartsWith('s') && !answer.Trim().StartsWith('S'))
+            Console.Write($"\n¿Escribir los cambios en {simulacion.Changes.Count} .cwproj? [s/N] ");
+            var respuesta = Console.ReadLine()?.Trim();
+            if (string.IsNullOrEmpty(respuesta) || !respuesta.StartsWith('s') && !respuesta.StartsWith('S'))
             {
                 Console.WriteLine("Cancelado. No se escribió nada.");
                 return ExitOk;
             }
         }
 
-        var result = MigrationExecutor.Apply(plan, dryRun: false);
-        Console.WriteLine(TextReport.ApplyOutcome(result));
-        if (!result.Applied) return ExitError;
-
-        var reloaded = SolutionSet.Load(options.Path!, !options.IncludeOrphans, options.Recursive);
-        var report = Verifier.Run(reloaded, options.ToMigrationOptions(), plan.ExpectedOverrides);
-        Console.WriteLine();
-        Console.WriteLine(TextReport.Verification(report));
-        return report.AllPassed ? ExitOk : ExitVerificationFailed;
-    }
-
-    private static int Verify(CliOptions options)
-    {
-        var solution = SolutionSet.Load(options.Path!, !options.IncludeOrphans, options.Recursive);
-        var report = Verifier.Run(solution, options.ToMigrationOptions());
-        Console.WriteLine(TextReport.Verification(report));
-        return report.AllPassed ? ExitOk : ExitVerificationFailed;
-    }
-
-    private static int Set(CliOptions options)
-    {
-        if (options.Assignments.Count == 0 && options.Removals.Count == 0)
+        var resultado = BulkEditExecutor.Apply(plan, dryRun: false);
+        if (!resultado.Applied)
         {
-            Console.Error.WriteLine("ERROR: 'set' necesita al menos un Ambito:Propiedad=Valor o --remove Ambito:Propiedad.");
-            return ExitBadUsage;
-        }
-
-        var solution = SolutionSet.Load(options.Path!, !options.IncludeOrphans, options.Recursive);
-        var migrationOptions = options.ToMigrationOptions();
-        var commonPath = Path.Combine(solution.RootDirectory, migrationOptions.CommonPropsFileName);
-        var common = CommonPropsFile.Load(commonPath);
-
-        if (!common.ExistedOnDisk)
-        {
-            Console.Error.WriteLine($"ERROR: no existe {commonPath}. Corré primero 'aplicar' para crearlo.");
+            Console.Error.WriteLine("No se escribió ningún archivo:");
+            foreach (var e in resultado.Errors) Console.Error.WriteLine($"  {e}");
             return ExitError;
         }
 
-        Console.WriteLine($"Editando {common.FileName}");
-        foreach (var (key, value) in options.Assignments)
-        {
-            if (PropertyCatalog.IsNeverUnify(key.Name))
-            {
-                Console.Error.WriteLine($"ERROR: {key.Name} es una propiedad por-proyecto, no se centraliza.");
-                return ExitError;
-            }
-            var before = common.Get(key);
-            common.Set(key, value);
-            Console.WriteLine($"  {key,-34} {before ?? "(no estaba)"}  ->  {value}");
-
-            var shadowed = solution.Projects.Where(p => p.Find(key) is not null).Select(p => p.Name).ToList();
-            if (shadowed.Count > 0)
-                Console.WriteLine($"    aviso: {shadowed.Count} proyecto(s) lo declaran localmente y NO se ven afectados: {string.Join(", ", shadowed)}");
-        }
-
-        foreach (var key in options.Removals)
-            Console.WriteLine(common.Remove(key)
-                ? $"  {key,-34} eliminada de {common.FileName}"
-                : $"  {key,-34} no estaba en {common.FileName}");
-
-        var format = (solution.Projects.FirstOrDefault()?.Format ?? TextFileFormat.ClarionDefault)
-            with { HasXmlDeclaration = false, TrailingNewLine = true };
-
-        if (options.DryRun)
-        {
-            Console.WriteLine();
-            Console.WriteLine($"--- {common.FileName} (simulación) ---");
-            Console.WriteLine(common.Render(format));
-            return ExitOk;
-        }
-
-        if (migrationOptions.CreateBackup && File.Exists(commonPath))
-        {
-            var backupDir = Path.Combine(solution.RootDirectory, ".sdprojectedit", "backup",
-                DateTime.Now.ToString("yyyyMMdd-HHmmss"));
-            Directory.CreateDirectory(backupDir);
-            File.Copy(commonPath, Path.Combine(backupDir, common.FileName), overwrite: true);
-            Console.WriteLine($"Backup: {backupDir}");
-        }
-
-        common.Save(format);
-        Console.WriteLine($"{common.FileName} guardado.");
-        Console.WriteLine();
-
-        var report = Verifier.Run(solution, migrationOptions);
-        Console.WriteLine(TextReport.Verification(report));
-        return report.AllPassed ? ExitOk : ExitVerificationFailed;
+        Console.WriteLine($"{resultado.Changes.Count} archivo(s) escritos.");
+        if (resultado.BackupDirectory is not null) Console.WriteLine($"Backup: {resultado.BackupDirectory}");
+        foreach (var c in resultado.Changes) Console.WriteLine($"  {c.FileName}");
+        Console.WriteLine("\nCorré un Rebuild Solution completo para validar.");
+        return ExitOk;
     }
 
     // ---- helpers -------------------------------------------------------------------------
@@ -212,41 +178,6 @@ internal static class CommandLine
         if (solution.Projects.Count == 0)
             throw new InvalidOperationException($"No se encontró ningún .cwproj en '{solution.RootDirectory}'.");
         return PropertyMatrix.Build(solution);
-    }
-
-    private static (MigrationPlan Plan, List<string> Warnings) BuildPlan(CliOptions options)
-    {
-        var matrix = LoadMatrix(options);
-        var decisions = MigrationPlan.DefaultDecisions(matrix)
-            .ToDictionary(d => d.Key, d => d);
-        var warnings = new List<string>();
-
-        foreach (var (key, value, kind) in options.Overrides)
-        {
-            var row = matrix[key];
-            if (row is null)
-            {
-                warnings.Add($"aviso: {key} no aparece en ningún .cwproj; se agrega igual a Common.props.");
-                decisions[key] = new PropertyDecision(key, kind, value ?? "");
-                continue;
-            }
-            decisions[key] = new PropertyDecision(key, kind, value ?? row.MajorityValue);
-        }
-
-        var plan = MigrationPlan.Create(matrix, decisions.Values.ToList(), options.ToMigrationOptions());
-
-        var undecided = matrix.Divergences
-            .Where(r => decisions[r.Key].Kind == DecisionKind.Leave)
-            .ToList();
-        if (undecided.Count > 0)
-        {
-            warnings.Add($"aviso: {undecided.Count} propiedad(es) divergentes quedan por-proyecto (nadie decidió qué hacer):");
-            foreach (var row in undecided)
-                warnings.Add($"        {row.Key} — {row.StatusText}; usá --unify / --unify-keep-overrides para centralizarla.");
-            warnings.Add("");
-        }
-
-        return (plan, warnings);
     }
 
     private static void PrintUsage() => Console.WriteLine("""
@@ -260,41 +191,36 @@ internal static class CommandLine
         <path> puede ser la carpeta del solution, un .sln o un .cwproj suelto.
 
         Comandos
-          analizar    Relevamiento y detección de divergencias (pasos 1 y 2). No escribe nada.
-          plan        Muestra el Common.props propuesto, los archivos a tocar y los cambios
-                      de comportamiento reales (paso 4). No escribe nada.
-          aplicar     Crea Common.props, inserta el Import y limpia los .cwproj (pasos 3 y 5),
-                      y después verifica (paso 6).
-          verificar   Sólo los chequeos del paso 6 sobre un solution ya migrado.
-          set         Cambia valores dentro de un Common.props ya existente y verifica.
+          analizar    Relevamiento de todos los .cwproj, agrupado igual que el diálogo de
+                      propiedades del IDE, y detección de divergencias. No escribe nada.
+          set         Escribe uno o más valores en TODOS los .cwproj del solution.
+          propiedades Tabla de equivalencias entre los nombres MSBuild del .cwproj y las
+                      etiquetas del diálogo de propiedades del IDE de Clarion. No lleva <path>.
 
-        Opciones de decisión (Ambito es 'general' o el nombre de la Configuration)
-          --unify Ambito:Prop[=Valor]                Centraliza y la quita de TODOS los .cwproj.
-          --unify-keep-overrides Ambito:Prop[=Valor] Centraliza; los proyectos con otro valor
-                                                     lo conservan como override explícito.
-          --leave Ambito:Prop                        La deja por-proyecto (anula el default).
-          --remove Ambito:Prop                       Sólo para 'set': la borra de Common.props.
+        Los valores van literales en cada .cwproj. No se usa Common.props ni Import: el IDE de
+        Clarion los descarta al guardar el diálogo de propiedades de un proyecto, y ese proyecto
+        queda desincronizado del resto sin que nada lo avise.
 
-        Por defecto se centralizan únicamente las propiedades idénticas en el 100% de los
-        proyectos. Toda divergencia queda intacta hasta que la decidas con --unify/--leave.
+        Asignaciones de 'set' (Ambito es 'general' o el nombre de la Configuration)
+          Ambito:Propiedad=Valor    Por ejemplo Release:GenerateMap=True o general:stack_size=32768.
+                                    Si la propiedad no está en un proyecto, se agrega; si el
+                                    PropertyGroup de ese ámbito no existe, se crea.
 
         Otras opciones
-          --yes                     No pedir confirmación al aplicar.
-          --dry-run                 Simula (para 'set'; 'plan' ya es simulación).
+          --excepto P1,P2           Proyectos que quedan afuera, por nombre.
+          --yes                     No pedir confirmación.
+          --dry-run                 Muestra qué cambiaría sin escribir nada.
           --all                     Incluye .cwproj que están en disco pero no en el .sln.
           --recursive               Busca .cwproj también en subcarpetas.
-          --import-at project|group Dónde va el Import: después de <Project> o después del
-                                    PropertyGroup general (default: group).
-          --keep-empty-groups       No eliminar los PropertyGroup que queden vacíos.
           --no-backup               No copiar los originales a .sdprojectedit\backup\.
-          --props <archivo>         Nombre del archivo común (default: Common.props).
 
         Códigos de salida: 0 ok · 1 error · 2 verificación fallida · 3 uso incorrecto
 
         Ejemplos
           SDProjectEdit analizar X:\MiSolution
-          SDProjectEdit plan X:\MiSolution --unify Release:GenerateMap=True
-          SDProjectEdit aplicar X:\MiSolution --unify-keep-overrides Release:vid=off --yes
-          SDProjectEdit set X:\MiSolution Release:GenerateMap=True Release:line_numbers=True
+          SDProjectEdit propiedades
+          SDProjectEdit set X:\MiSolution Release:GenerateMap=True --dry-run
+          SDProjectEdit set X:\MiSolution Release:GenerateMap=True Release:line_numbers=True --yes
+          SDProjectEdit set X:\MiSolution Release:vid=off --excepto SDGI0 --yes
         """);
 }

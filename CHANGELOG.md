@@ -5,6 +5,55 @@ Versionado según [SemVer](https://semver.org/lang/es/).
 
 ## [No publicado]
 
+## [2.0.0] — 2026-11-30
+
+### Cambiado — se abandona Common.props
+
+La centralización en un `Common.props` importado por cada `.cwproj` **no funciona con Clarion** y
+se retira por completo. El IDE reescribe el `.cwproj` entero cada vez que se guarda el diálogo de
+propiedades de un proyecto, y al reescribirlo descarta el `Import` porque no lo conoce. Desde ese
+momento ese proyecto deja de recibir la configuración común sin que nada lo avise; y como el
+diálogo tampoco evalúa el `Import`, muestra sus propios defaults y los escribe al archivo.
+
+Basta con editar un proyecto para cualquier cosa —un símbolo de compilación condicional, el
+icono— para desincronizarlo del resto. Se verificó en un solution real de 15 proyectos, donde los
+15 habían perdido el `Import`.
+
+Ahora los valores se escriben **literalmente en cada `.cwproj`**, que es lo único que el IDE
+conserva al reescribir. Se pierde la herencia en tiempo de build; se gana que nada pelee con el IDE.
+
+- `set` pasa a escribir en todos los `.cwproj` del solution, con `--excepto` para dejar proyectos
+  afuera, preview de qué cambia en cada uno y confirmación antes de tocar nada. Agrega la propiedad
+  donde no estaba, y crea el `PropertyGroup` de la configuración si no existe.
+- `plan`, `aplicar` y `verificar` se retiran; explican por qué al invocarlos.
+- `analizar` avisa si encuentra proyectos que todavía importan `Common.props`.
+- Se eliminan `MigrationPlan`, `MigrationExecutor`, `Verifier` y `CommonPropsFile`.
+
+### Agregado — nomenclatura del IDE
+
+Las propiedades se presentan con **las etiquetas del diálogo de propiedades de Clarion**, agrupadas
+por su pestaña y su recuadro: `vid` se muestra como *Debug Info:* dentro de `Compiling › Output`.
+El mapeo se extrajo del `.xfrm` embebido en `CWBinding.dll` de la instalación de Clarion y se
+verificó contra capturas del diálogo real.
+
+- Comando `propiedades`: tabla de equivalencias MSBuild ↔ IDE, con los valores válidos de cada una.
+- **Ayuda por propiedad**: qué hace en Clarion y qué conviene elegir, con el compromiso concreto.
+  En la ventana es un panel que sigue a la selección; en consola sale con `propiedades`.
+- La ventana se reorganizó entera: grilla ordenada como el diálogo del IDE, columna «Poner en
+  todos» con combo cuando la propiedad tiene valores fijos, lista de proyectos con tilde para
+  excluir, y pestaña de equivalencias.
+- `analizar` agrupa el relevamiento por configuración, pestaña y recuadro.
+- Icono propio, en el ejecutable y en la ventana.
+
+### Corregido
+
+- **`line_numbers` estaba mal documentado.** Decía "números de línea en el ejecutable"; son números
+  de línea **en el archivo `.map`**, y sin `GenerateMap` no hacen nada — el IDE directamente
+  deshabilita el casillero. La herramienta ahora lo avisa.
+- **`vid` admite `min`**, no sólo `full` y `off`.
+- `DebugSymbols`, `DebugType`, `dep` y `dynamic_base` quedan marcadas como ausentes del diálogo del
+  IDE. Las dos últimas, además, no las lee el build de Clarion 11: son de Clarion 12.
+
 ## [1.0.0] — 2026-07-31
 
 Primera versión.
@@ -45,5 +94,6 @@ Primera versión.
   memoria — reparseo del XML y confirmación de que las propiedades removidas no están y los
   overrides sí — antes de tocar el disco.
 
-[No publicado]: https://github.com/asantarelli/SDProjectEdit/compare/v1.0.0...HEAD
+[No publicado]: https://github.com/asantarelli/SDProjectEdit/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/asantarelli/SDProjectEdit/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/asantarelli/SDProjectEdit/releases/tag/v1.0.0
