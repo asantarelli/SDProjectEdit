@@ -16,12 +16,31 @@ internal static class CommandLine
     private static readonly HashSet<string> Commands = new(StringComparer.OrdinalIgnoreCase)
     {
         "analizar", "analyze", "plan", "aplicar", "apply", "verificar", "verify", "set",
-        "propiedades", "properties",
+        "propiedades", "properties", "consolidar", "consolidate",
         "-h", "--help", "help", "/?", "ayuda", "--version",
     };
 
     /// <summary>True si el token es un comando de la CLI (y no, por ejemplo, un path suelto).</summary>
     public static bool IsCommand(string token) => Commands.Contains(token);
+
+    /// <summary>
+    /// Frena si el IDE de Clarion está abierto: reescribe los .cwproj desde su copia en memoria
+    /// y se llevaría puesto lo que escribamos.
+    /// </summary>
+    private static bool IdeAbierto(CliOptions options)
+    {
+        var abiertos = ClarionIde.Abiertos();
+        if (abiertos.Count == 0) return false;
+
+        if (options.Force)
+        {
+            Console.WriteLine($"aviso: {ClarionIde.Advertencia(abiertos).Split('\n')[0]} Se sigue igual por --force.");
+            return false;
+        }
+
+        Console.Error.WriteLine("ERROR: " + ClarionIde.Advertencia(abiertos));
+        return true;
+    }
 
     public static int Run(string[] args)
     {
@@ -40,7 +59,14 @@ internal static class CommandLine
     {
         var command = args[0].ToLowerInvariant();
         if (command is "-h" or "--help" or "help" or "/?" or "ayuda") { PrintUsage(); return ExitOk; }
-        if (command is "--version") { Console.WriteLine("SDProjectEdit 1.0.0"); return ExitOk; }
+        // Se lee del ensamblado, no de un literal: un número a mano se desincroniza del tag
+        // y termina publicándose una release que dice otra versión.
+        if (command is "--version")
+        {
+            var version = typeof(CommandLine).Assembly.GetName().Version;
+            Console.WriteLine($"SDProjectEdit {version?.ToString(3) ?? "(versión desconocida)"}");
+            return ExitOk;
+        }
 
         // No necesita un solution: es la tabla de equivalencias con el diálogo del IDE.
         if (command is "propiedades" or "properties") { Console.WriteLine(TextReport.Catalog()); return ExitOk; }
@@ -53,6 +79,7 @@ internal static class CommandLine
         {
             "analizar" or "analyze" => Analyze(options),
             "set" => Set(options),
+            "consolidar" or "consolidate" => Consolidate(options),
 
             // El flujo de Common.props + Import quedó descartado: el IDE de Clarion borra el
             // Import cada vez que se guarda el diálogo de propiedades de un proyecto, y ese
@@ -92,6 +119,74 @@ internal static class CommandLine
         Console.WriteLine(TextReport.Survey(matrix));
         Console.WriteLine(TextReport.Divergences(matrix));
         return matrix.Solution.LoadErrors.Count > 0 ? ExitError : ExitOk;
+    }
+
+    /// <summary>
+    /// Absorbe un Common.props importado: escribe en cada .cwproj los valores que de verdad regían,
+    /// saca el Import y borra el archivo común. Preserva el comportamiento, no el texto.
+    /// </summary>
+    private static int Consolidate(CliOptions options)
+    {
+        var solution = SolutionSet.Load(options.Path!, !options.IncludeOrphans, options.Recursive);
+        if (solution.Projects.Count == 0)
+        {
+            Console.Error.WriteLine($"ERROR: no se encontró ningún .cwproj en '{solution.RootDirectory}'.");
+            return ExitError;
+        }
+
+        var plan = ConsolidationPlan.Create(solution, new ConsolidationOptions { CreateBackup = !options.NoBackup });
+        Console.WriteLine(TextReport.Consolidation(plan));
+
+        // Que no haya nada que consolidar no es un error: es el estado deseado.
+        if (plan.Afectados.Count == 0) return ExitOk;
+        if (!plan.CanApply) return ExitError;
+
+        var simulacion = ConsolidationExecutor.Apply(plan, dryRun: true);
+        if (simulacion.Errors.Count > 0)
+        {
+            Console.Error.WriteLine("No se escribió ningún archivo:");
+            foreach (var e in simulacion.Errors) Console.Error.WriteLine($"  {e}");
+            return ExitError;
+        }
+
+        if (options.DryRun)
+        {
+            Console.WriteLine($"Simulación: se habrían reescrito {simulacion.Changes.Count} archivo(s) " +
+                              $"y borrado {Path.GetFileName(plan.CommonPropsPath)}.");
+            return ExitOk;
+        }
+
+        if (IdeAbierto(options)) return ExitError;
+
+        if (!options.AssumeYes)
+        {
+            if (Console.IsInputRedirected)
+            {
+                Console.Error.WriteLine("Se requiere confirmación. Volvé a correrlo con --yes.");
+                return ExitError;
+            }
+            Console.Write($"\n¿Consolidar {simulacion.Changes.Count} .cwproj y borrar {Path.GetFileName(plan.CommonPropsPath)}? [s/N] ");
+            var respuesta = Console.ReadLine()?.Trim();
+            if (string.IsNullOrEmpty(respuesta) || !respuesta.StartsWith('s') && !respuesta.StartsWith('S'))
+            {
+                Console.WriteLine("Cancelado. No se escribió nada.");
+                return ExitOk;
+            }
+        }
+
+        var resultado = ConsolidationExecutor.Apply(plan, dryRun: false);
+        if (!resultado.Applied)
+        {
+            Console.Error.WriteLine("No se escribió ningún archivo:");
+            foreach (var e in resultado.Errors) Console.Error.WriteLine($"  {e}");
+            return ExitError;
+        }
+
+        Console.WriteLine($"{resultado.Changes.Count} archivo(s) consolidados, y {Path.GetFileName(plan.CommonPropsPath)} borrado.");
+        if (resultado.BackupDirectory is not null) Console.WriteLine($"Backup: {resultado.BackupDirectory}");
+        foreach (var c in resultado.Changes) Console.WriteLine($"  {c.FileName}");
+        Console.WriteLine("\nCorré un Rebuild Solution completo para validar.");
+        return ExitOk;
     }
 
     /// <summary>
@@ -138,6 +233,8 @@ internal static class CommandLine
             Console.WriteLine($"Simulación: se habrían escrito {simulacion.Changes.Count} archivo(s).");
             return ExitOk;
         }
+
+        if (IdeAbierto(options)) return ExitError;
 
         if (!options.AssumeYes)
         {
@@ -194,6 +291,9 @@ internal static class CommandLine
           analizar    Relevamiento de todos los .cwproj, agrupado igual que el diálogo de
                       propiedades del IDE, y detección de divergencias. No escribe nada.
           set         Escribe uno o más valores en TODOS los .cwproj del solution.
+          consolidar  Absorbe un Common.props heredado: escribe en cada .cwproj los valores que
+                      de verdad regían, saca el Import y borra el archivo común. No cambia el
+                      comportamiento — lo verifica archivo por archivo antes de escribir.
           propiedades Tabla de equivalencias entre los nombres MSBuild del .cwproj y las
                       etiquetas del diálogo de propiedades del IDE de Clarion. No lleva <path>.
 

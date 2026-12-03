@@ -106,13 +106,13 @@ jobs:
           if ((Get-Content "$sln\Uno.cwproj" -Raw) -ne $antes) { throw '--dry-run modificó un .cwproj' }
 
           # --- edición en masa
-          & $exe set $sln Release:GenerateMap=True Release:vid=min --yes *> $null
+          & $exe set $sln Release:GenerateMap=True Release:vid=min --yes --force *> $null
           Assert-Exit $LASTEXITCODE 0 'set'
-          & $exe set $sln Release:GenerateMap=True Release:vid=min --yes *> $null
+          & $exe set $sln Release:GenerateMap=True Release:vid=min --yes --force *> $null
           Assert-Exit $LASTEXITCODE 0 'set de nuevo (idempotencia)'
 
           # --- una propiedad por-proyecto tiene que bloquear
-          & $exe set $sln general:DefineConstants=ROTO --yes *> $null
+          & $exe set $sln general:DefineConstants=ROTO --yes --force *> $null
           Assert-Exit $LASTEXITCODE 1 'set de una propiedad por-proyecto'
 
           # --- garantías sobre el resultado

@@ -91,7 +91,27 @@ solution real de 15 proyectos.
 y respeta: cuando reescribe el archivo, conserva lo que encuentra. Se pierde la herencia en tiempo
 de build, y a cambio nada pelea con el IDE.
 
-Si tenés un solution migrado con la versión vieja, `analizar` te lo avisa.
+Si tenés un solution migrado con la versión vieja, `analizar` te lo avisa y **`consolidar` te lo
+desarma**:
+
+```bash
+SDProjectEdit.exe consolidar X:\MiSolution --dry-run
+```
+
+Escribe en cada `.cwproj` los valores que de verdad regían, saca el `Import` y borra el archivo
+común. Lo delicado es la precedencia: gana el último asignado en orden de documento, así que un
+`PropertyGroup` que quedó **antes** del `Import` lo pisa el común y uno que quedó **después** gana
+sobre el común — y las dos cosas pueden pasar en el mismo archivo. Por eso cada `.cwproj` se
+recorre en orden en vez de asumir una regla fija.
+
+Consolidar preserva el **comportamiento**, no el texto. Si el archivo decía `check_stack=True` pero
+regía `False`, queda `False`, y el reporte te lo muestra — ese es justamente el drift que el
+`Import` tapaba. Cambiar valores es trabajo de `set`, en un segundo paso.
+
+> [!IMPORTANT]
+> **Cerrá Clarion antes de correr la herramienta.** El IDE mantiene los `.cwproj` cargados en
+> memoria y los reescribe desde ahí al compilar o guardar, pisando lo que haya en disco. `set` y
+> `consolidar` se niegan a escribir si lo detectan abierto.
 
 ## La nomenclatura es la del IDE
 
@@ -162,6 +182,9 @@ Comandos
   analizar    Relevamiento de todos los .cwproj, agrupado igual que el diálogo de
               propiedades del IDE, y detección de divergencias. No escribe nada.
   set         Escribe uno o más valores en TODOS los .cwproj del solution.
+  consolidar  Absorbe un Common.props heredado: escribe en cada .cwproj los valores que de
+              verdad regían, saca el Import y borra el archivo común. Verifica que el
+              comportamiento no cambie antes de escribir.
   propiedades Tabla de equivalencias con el diálogo del IDE. No lleva <path>.
 
 Asignaciones de 'set' (Ambito es 'general' o el nombre de la Configuration)
@@ -176,6 +199,7 @@ Otras opciones
   --all                     Incluye .cwproj que están en disco pero no en el .sln.
   --recursive               Busca .cwproj también en subcarpetas.
   --no-backup               No copiar los originales a .sdprojectedit\backup\.
+  --force                   Escribir aunque el IDE de Clarion esté abierto.
 
 Códigos de salida: 0 ok · 1 error · 3 uso incorrecto
 ```

@@ -97,6 +97,19 @@ public sealed class BulkEditPlan
         foreach (var error in solution.LoadErrors)
             blockers.Add($"No se pudo leer un proyecto — {error}");
 
+        // Con un Common.props en juego, el valor que escribamos puede quedar pisado según dónde
+        // caiga el Import, y la herramienta reportaría un valor que no es el que rige. Antes de
+        // editar hay que sacar esa indirección: para eso está 'consolidar'.
+        var conImport = solution.Projects
+            .Where(p => p.FindCommonPropsImport("Common.props") is not null)
+            .Select(p => p.Name)
+            .ToList();
+        if (conImport.Count > 0)
+            blockers.Add(
+                $"{conImport.Count} proyecto(s) todavía importan Common.props: {string.Join(", ", conImport)}. " +
+                "Según dónde quede el Import, lo que escribamos puede quedar pisado por el archivo común " +
+                "y el valor efectivo sería otro que el del archivo. Corré primero 'consolidar' para absorberlo.");
+
         if (blockers.Count > 0)
             return new BulkEditPlan(solution, assignments, options, changes, blockers);
 

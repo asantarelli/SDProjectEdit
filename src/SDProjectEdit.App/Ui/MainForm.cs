@@ -44,6 +44,7 @@ internal sealed class MainForm : Form
     };
     private readonly CheckBox _backup = new() { Text = "Hacer backup", Checked = true, AutoSize = true };
 
+    private readonly Button _consolidateButton = new() { Text = "Consolidar Common.props…", Width = 210, Enabled = false };
     private readonly Button _previewButton = new() { Text = "Ver cambios", Width = 120, Enabled = false };
     private readonly Button _applyButton = new() { Text = "Aplicar…", Width = 120, Enabled = false };
     private readonly Button _clearButton = new() { Text = "Limpiar valores", Width = 130, Enabled = false };
@@ -130,7 +131,8 @@ internal sealed class MainForm : Form
             FlowDirection = FlowDirection.RightToLeft,
             Padding = new Padding(6),
         };
-        buttonBar.Controls.AddRange([_applyButton, _previewButton, _clearButton, _backup]);
+        buttonBar.Controls.AddRange([_applyButton, _previewButton, _clearButton, _backup,
+            new Label { Width = 24 }, _consolidateButton]);
 
         _status.Items.Add(_statusLabel);
         _status.Dock = DockStyle.Bottom;
@@ -257,6 +259,7 @@ internal sealed class MainForm : Form
         _previewButton.Click += (_, _) => ShowChanges();
         _applyButton.Click += (_, _) => ApplyChanges();
         _clearButton.Click += (_, _) => ClearPending();
+        _consolidateButton.Click += (_, _) => ConsolidateCommon();
         _onlyIde.CheckedChanged += (_, _) => PopulateGrid();
         _grid.SelectionChanged += (_, _) => UpdateDetail();
         _grid.CurrentCellDirtyStateChanged += (_, _) =>
@@ -310,9 +313,20 @@ internal sealed class MainForm : Form
             PopulateGrid();
             _previewButton.Enabled = _applyButton.Enabled = _clearButton.Enabled = true;
 
+            // Un Common.props importado tapa el valor real de las propiedades según dónde caiga
+            // el Import, así que conviene desarmarlo antes de editar nada.
+            var conImport = solution.Projects.Count(p => p.FindCommonPropsImport("Common.props") is not null);
+            _consolidateButton.Enabled = conImport > 0;
+            _consolidateButton.Text = conImport > 0
+                ? $"Consolidar Common.props ({conImport})…"
+                : "Consolidar Common.props…";
+            _consolidateButton.BackColor = conImport > 0 ? Color.FromArgb(255, 235, 180) : SystemColors.Control;
+            _consolidateButton.UseVisualStyleBackColor = conImport == 0;
+
             var divergencias = _matrix.Divergences.Count();
             SetStatus($"{solution.Projects.Count} proyectos · {_matrix.Rows.Count} propiedades · " +
                       $"{divergencias} divergencia(s)" +
+                      (conImport > 0 ? $" · ATENCIÓN: {conImport} importan Common.props, conviene consolidar primero" : "") +
                       (solution.Warnings.Count > 0 ? $" · {solution.Warnings.Count} aviso(s), ver Relevamiento" : ""));
             _tabs.SelectedIndex = 0;
         }
@@ -533,6 +547,87 @@ internal sealed class MainForm : Form
         });
     }
 
+    /// <summary>
+    /// Absorbe un Common.props heredado: escribe en cada .cwproj los valores que de verdad regían,
+    /// saca el Import y borra el archivo común. Preserva el comportamiento, no el texto.
+    /// </summary>
+    private void ConsolidateCommon()
+    {
+        if (_matrix is null) return;
+
+        var plan = ConsolidationPlan.Create(_matrix.Solution,
+            new ConsolidationOptions { CreateBackup = _backup.Checked });
+
+        _changesText.Text = TextReport.Consolidation(plan).Replace("\n", "\r\n");
+        _tabs.SelectedIndex = 2;
+
+        if (plan.Afectados.Count == 0)
+        {
+            MessageBox.Show(this, "Ningún .cwproj importa Common.props: no hay nada que consolidar.",
+                "Sin cambios", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        if (!plan.CanApply)
+        {
+            MessageBox.Show(this, string.Join("\n\n", plan.Blockers), "No se puede consolidar",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        var simulacion = ConsolidationExecutor.Apply(plan, dryRun: true);
+        if (simulacion.Errors.Count > 0)
+        {
+            MessageBox.Show(this, string.Join("\n", simulacion.Errors),
+                "Falló la simulación, no se escribió nada", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        var pisados = plan.Pisados.ToList();
+        var resumen = $"Se van a reescribir {simulacion.Changes.Count} .cwproj y borrar " +
+                      $"{Path.GetFileName(plan.CommonPropsPath)}.\n\n" +
+                      $"Proyectos: {string.Join(", ", plan.Afectados.Select(p => p.Name))}";
+
+        if (pisados.Count > 0)
+        {
+            resumen += $"\n\nEn {pisados.Count} caso(s) el archivo decía una cosa y regía otra. Se conserva " +
+                       "el valor que DE VERDAD regía:\n" +
+                       string.Join("\n", pisados.Take(10)
+                           .Select(c => $"  {c.Project} · {c.Key}: decía '{c.EnArchivo}', queda '{c.Efectivo}'")) +
+                       (pisados.Count > 10 ? $"\n  … y {pisados.Count - 10} más (ver la pestaña Cambios)." : "");
+        }
+
+        resumen += "\n\nEl comportamiento no cambia: se verifica archivo por archivo antes de escribir." +
+                   (plan.Options.CreateBackup ? "\nSe hace backup de los originales." : "\n\nSIN BACKUP.") +
+                   "\n\n¿Continuar?";
+
+        if (MessageBox.Show(this, resumen, "Confirmar consolidación", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            return;
+
+        var ideAbierto = ClarionIde.Abiertos();
+        if (ideAbierto.Count > 0
+            && MessageBox.Show(this, ClarionIde.Advertencia(ideAbierto).Replace("--force lo saltea.", "podés seguir igual.")
+                   + "\n\n¿Seguir de todas formas?",
+                   "El IDE de Clarion está abierto", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            return;
+
+        var resultado = ConsolidationExecutor.Apply(plan, dryRun: false);
+        if (!resultado.Applied)
+        {
+            MessageBox.Show(this, string.Join("\n", resultado.Errors), "No se escribió nada",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        MessageBox.Show(this,
+            $"{resultado.Changes.Count} archivo(s) consolidados, y {Path.GetFileName(plan.CommonPropsPath)} borrado." +
+            (resultado.BackupDirectory is not null ? $"\nBackup: {resultado.BackupDirectory}" : "") +
+            "\n\nCorré un Rebuild Solution completo para validar.",
+            "Listo", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+        Analyze();
+    }
+
     private void ShowChanges()
     {
         var plan = BuildPlan();
@@ -574,6 +669,13 @@ internal sealed class MainForm : Form
                 "Falló la simulación, no se escribió nada", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
+
+        var ideAbierto = ClarionIde.Abiertos();
+        if (ideAbierto.Count > 0
+            && MessageBox.Show(this, ClarionIde.Advertencia(ideAbierto).Replace("--force lo saltea.", "podés seguir igual.")
+                   + "\n\n¿Seguir de todas formas?",
+                   "El IDE de Clarion está abierto", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            return;
 
         var cambios = plan.Effective.ToList();
         var resumen = $"Se van a modificar {simulacion.Changes.Count} archivo(s), con {cambios.Count} cambio(s):\n\n" +

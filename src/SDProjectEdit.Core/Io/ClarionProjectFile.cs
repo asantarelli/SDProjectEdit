@@ -81,7 +81,15 @@ public sealed class ClarionProjectFile
     public static ClarionProjectFile Load(string path)
     {
         var format = TextFileFormat.Detect(path, out var text);
+        return Parse(path, text, format);
+    }
 
+    /// <summary>
+    /// Igual que <see cref="Load"/> pero sobre texto ya en memoria. Sirve para reanalizar el
+    /// resultado de una edición sin pasar por disco.
+    /// </summary>
+    public static ClarionProjectFile Parse(string path, string text, TextFileFormat format)
+    {
         XDocument doc;
         try
         {

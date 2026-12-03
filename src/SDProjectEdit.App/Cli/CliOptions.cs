@@ -11,6 +11,9 @@ internal sealed class CliOptions
     public bool Recursive { get; private set; }
     public bool NoBackup { get; private set; }
 
+    /// <summary>Escribir aunque el IDE de Clarion esté abierto.</summary>
+    public bool Force { get; private set; }
+
     /// <summary>Los Ambito:Propiedad=Valor que se van a escribir en todos los .cwproj.</summary>
     public List<(PropertyKey Key, string Value)> Assignments { get; } = [];
 
@@ -32,6 +35,7 @@ internal sealed class CliOptions
                 case "--all": options.IncludeOrphans = true; continue;
                 case "--recursive": options.Recursive = true; continue;
                 case "--no-backup": options.NoBackup = true; continue;
+                case "--force": options.Force = true; continue;
                 case "--gui": continue;
 
                 case "--excepto" or "--except":

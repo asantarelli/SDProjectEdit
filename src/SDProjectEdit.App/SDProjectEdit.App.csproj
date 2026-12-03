@@ -15,7 +15,7 @@
     <ApplicationIcon>sdprojectedit.ico</ApplicationIcon>
     <Product>SDProjectEdit</Product>
     <AssemblyTitle>Editor de proyectos multi-DLL de Clarion</AssemblyTitle>
-    <Version>1.0.0</Version>
+    <Version>2.1.0</Version>
   </PropertyGroup>
 
   <ItemGroup>

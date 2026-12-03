@@ -114,6 +114,66 @@ public static class TextReport
         return sb.ToString();
     }
 
+    /// <summary>Qué pasa al absorber un Common.props, antes de escribir nada.</summary>
+    public static string Consolidation(ConsolidationPlan plan)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("CONSOLIDAR — absorber el Common.props en cada .cwproj");
+        sb.AppendLine(new string('=', 78));
+
+        if (plan.Blockers.Count > 0)
+        {
+            sb.AppendLine("No se aplica nada:");
+            foreach (var b in plan.Blockers) sb.AppendLine($"  {b}");
+            return sb.ToString();
+        }
+
+        sb.AppendLine($"Archivo común : {plan.CommonPropsPath}");
+        sb.AppendLine($"Lo importan   : {plan.Afectados.Count} de {plan.Solution.Projects.Count} proyecto(s)");
+        sb.AppendLine($"                {string.Join(", ", plan.Afectados.Select(p => p.Name))}");
+        sb.AppendLine();
+
+        var pisados = plan.Pisados.ToList();
+        if (pisados.Count > 0)
+        {
+            sb.AppendLine("ATENCIÓN — el archivo decía una cosa y regía otra:");
+            sb.AppendLine("Son propiedades que el .cwproj declara pero que el Common.props pisaba, por quedar");
+            sb.AppendLine("el PropertyGroup antes del Import. Se conserva el valor que DE VERDAD regía.");
+            sb.AppendLine();
+            foreach (var g in pisados.GroupBy(c => c.Key).OrderBy(g => g.Key))
+            {
+                sb.AppendLine($"  [{g.Key}]");
+                foreach (var c in g)
+                    sb.AppendLine($"    {c.Project,-14} el archivo dice '{c.EnArchivo}' · rige '{c.Efectivo}' -> queda '{c.Efectivo}'");
+            }
+            sb.AppendLine();
+        }
+
+        var absorbidas = plan.Changes.Where(c => c.Accion == ConsolidationAction.Absorber).ToList();
+        if (absorbidas.Count > 0)
+        {
+            sb.AppendLine($"Se escriben en el .cwproj, venían sólo del común ({absorbidas.Count}):");
+            foreach (var g in absorbidas.GroupBy(c => c.Project).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+                sb.AppendLine($"  {g.Key,-14} {string.Join(", ", g.Select(c => $"{c.Key.Scope.Display}/{c.Key.Name}={c.Efectivo}"))}");
+            sb.AppendLine();
+        }
+
+        var intactas = plan.Changes.Count(c => c.Accion == ConsolidationAction.YaEstaBien);
+        if (intactas > 0) sb.AppendLine($"Ya estaban bien y no se tocan: {intactas}");
+
+        sb.AppendLine();
+        sb.AppendLine("Además, en cada uno de esos archivos:");
+        sb.AppendLine("  - se borra la línea del <Import ... Common.props />");
+        if (plan.Options.ReordenarGeneralAlPrincipio)
+            sb.AppendLine("  - el PropertyGroup general sube al principio, como lo espera el IDE de Clarion");
+        sb.AppendLine($"  - al terminar, se borra {Path.GetFileName(plan.CommonPropsPath)}");
+        sb.AppendLine();
+        sb.AppendLine("El comportamiento no cambia: cada archivo se reevalúa y tiene que dar exactamente los");
+        sb.AppendLine("mismos valores que daba con el Common.props. Si uno solo difiere, no se escribe nada.");
+
+        return sb.ToString();
+    }
+
     /// <summary>Qué va a cambiar en cada .cwproj, antes de escribir nada.</summary>
     public static string BulkEdit(BulkEditPlan plan)
     {

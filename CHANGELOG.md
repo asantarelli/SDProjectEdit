@@ -5,6 +5,46 @@ Versionado según [SemVer](https://semver.org/lang/es/).
 
 ## [No publicado]
 
+## [2.1.0] — 2026-12-03
+
+### Agregado
+
+- **Comando `consolidar`**: absorbe un `Common.props` heredado. Escribe en cada `.cwproj` los
+  valores que de verdad regían, saca el `Import` y borra el archivo común.
+
+  El punto delicado es la precedencia: en MSBuild gana el último asignado en orden de documento,
+  así que un `PropertyGroup` que quedó **antes** del `Import` lo pisa el común, y uno que quedó
+  **después** gana sobre el común — y las dos cosas pueden pasar en el mismo archivo. Por eso cada
+  `.cwproj` se recorre en orden en vez de asumir una precedencia fija.
+
+  Consolidar preserva el **comportamiento**, no el texto: lo que compilaba con un valor sigue
+  compilando con ese valor, aunque el archivo dijera otra cosa. El reporte muestra justamente esos
+  casos, que son drift silencioso. Antes de escribir, cada archivo resultante se reevalúa y tiene
+  que dar exactamente los mismos valores efectivos; si uno solo difiere, no se escribe nada.
+
+  También sube el `PropertyGroup` general al principio: con un `PropertyGroup` condicional al tope,
+  el build de Clarion no resuelve el `OutputName` del proyecto referenciado y el link falla
+  buscando un `.lib` con el nombre del `.cwproj`.
+
+- **Detección del IDE abierto**: `set` y `consolidar` se niegan a escribir si Clarion está
+  corriendo. El IDE mantiene los `.cwproj` en memoria y los reescribe desde ahí al compilar o
+  guardar, así que pisa lo que se haya escrito en disco y los cambios se pierden sin aviso.
+  `--force` lo saltea.
+
+- En la ventana, botón **Consolidar Common.props**, que se enciende y marca cuántos proyectos lo
+  importan cuando detecta alguno, y lo avisa en la barra de estado.
+
+### Corregido
+
+- **`set` ya no toca proyectos que importan un `Common.props`.** Según dónde cayera el `Import`,
+  el valor escrito podía quedar pisado por el archivo común: la herramienta reportaba haber escrito
+  un valor y el efectivo era otro. Ahora bloquea y deriva a `consolidar`.
+- **Al crear un `PropertyGroup` que faltaba, se insertaba después del último `PropertyGroup` sin
+  mirar si había un `Import` más abajo**, con lo que el grupo nuevo quedaba antes del `Import` y el
+  común lo pisaba.
+- **`--version` devolvía `1.0.0` aunque la release publicada fuera la 2.0.0.** Estaba escrito a
+  mano; ahora se lee del ensamblado.
+
 ## [2.0.0] — 2026-11-30
 
 ### Cambiado — se abandona Common.props
@@ -94,6 +134,7 @@ Primera versión.
   memoria — reparseo del XML y confirmación de que las propiedades removidas no están y los
   overrides sí — antes de tocar el disco.
 
-[No publicado]: https://github.com/asantarelli/SDProjectEdit/compare/v2.0.0...HEAD
+[No publicado]: https://github.com/asantarelli/SDProjectEdit/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/asantarelli/SDProjectEdit/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/asantarelli/SDProjectEdit/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/asantarelli/SDProjectEdit/releases/tag/v1.0.0
